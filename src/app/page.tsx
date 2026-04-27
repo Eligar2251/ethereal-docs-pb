@@ -1,10 +1,12 @@
 import { redirect } from 'next/navigation'
-import { createClient } from '@/lib/supabase/server'
+import { createClient } from '@/lib/pocketbase/server'
 
 export default async function RootPage() {
-  const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-
-  if (!user) redirect('/auth/login')
-  redirect('/editor')
+  const pb = await createClient()
+  
+  if (pb.authStore.isValid) {
+    redirect('/editor')
+  } else {
+    redirect('/auth/login')
+  }
 }

@@ -15,7 +15,6 @@ import { ThemeProvider } from '@/components/ThemeProvider/ThemeProvider'
 import { useFocusMode } from '@/hooks/useFocusMode'
 import { useSessionGuard } from '@/hooks/useSessionGuard'
 import { SessionExpiredBanner } from '@/components/SessionExpiredBanner/SessionExpiredBanner'
-import { createClient } from '@/lib/supabase/client'
 import type { Document, EditorMode, DocumentSettings } from '@/types/database'
 import type { SaveState } from '@/components/SaveIndicator/SaveIndicator'
 import styles from './EditorShell.module.css'
@@ -47,11 +46,60 @@ function sanitizeTitle(raw: string): string {
   return raw.slice(0, MAX_TITLE_LENGTH).replace(/[<>"]/g, '')
 }
 
-function useAutosave(
-  documentId: string,
-  userId: string,
-  onStateChange: (s: SaveState) => void
-) {
+async function patchDocument(
+  id: string,
+  title: string,
+  content: string,
+  settings: DocumentSettings
+): Promise<void> {
+  const bodyPayload = { title, content, settings }
+  const bodyString = JSON.stringify(bodyPayload)
+
+  console.log('[patchDocument] id:', id)
+  console.log('[patchDocument] title length:', title.length)
+  console.log('[patchDocument] content length:', content.length)
+  console.log('[patchDocument] body size (bytes):', new Blob([bodyString]).size)
+  console.log('[patchDocument] settings:', JSON.stringify(settings))
+
+  let res: Response
+  try {
+    res = await fetch(`/api/documents/${id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      credentials: 'same-origin',
+      body: bodyString,
+    })
+  } catch (networkErr) {
+    console.error('[patchDocument] Network error:', networkErr)
+    throw new Error('Network error during save')
+  }
+
+  console.log('[patchDocument] Response status:', res.status)
+
+  if (res.ok) {
+    console.log('[patchDocument] Save successful')
+    return
+  }
+
+  let errorData: unknown = null
+  try {
+    errorData = await res.json()
+  } catch {
+    try {
+      errorData = await res.text()
+    } catch {
+      errorData = null
+    }
+  }
+
+  console.error('[patchDocument] Failed:', res.status, errorData)
+  console.error('[patchDocument] Error details:', JSON.stringify(errorData, null, 2))
+  throw new Error(`Save failed: ${res.status} — ${JSON.stringify(errorData)}`)
+}
+
+function useAutosave(onStateChange: (s: SaveState) => void) {
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const mountedRef = useRef(true)
 
@@ -64,55 +112,50 @@ function useAutosave(
   }, [])
 
   const save = useCallback(
-    async (id: string, title: string, content: string, s: DocumentSettings) => {
+    async (
+      id: string,
+      title: string,
+      content: string,
+      settings: DocumentSettings
+    ) => {
       if (!mountedRef.current) return
 
       if (content.length > MAX_CONTENT_SIZE) {
-        if (mountedRef.current) onStateChange('error')
+        console.error('[Autosave] Content too large:', content.length)
+        onStateChange('error')
         return
       }
 
       onStateChange('saving')
 
       try {
-        const supabase = createClient()
-
-        const { error } = await supabase
-          .from('documents')
-          .update({
-            title,
-            content,
-            settings: s,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', id)
-          .eq('user_id', userId)
+        await patchDocument(id, title, content, settings)
 
         if (!mountedRef.current) return
+        onStateChange('saved')
 
-        onStateChange(error ? 'error' : 'saved')
-
-        if (!error) {
-          setTimeout(() => {
-            if (mountedRef.current) onStateChange('idle')
-          }, 2000)
-        } else {
-          console.error('[Autosave] Failed:', error.message)
-        }
+        setTimeout(() => {
+          if (mountedRef.current) onStateChange('idle')
+        }, 2000)
       } catch (err) {
         if (!mountedRef.current) return
+        console.error('[Autosave] Error:', err)
         onStateChange('error')
-        console.error('[Autosave] Network error:', err)
       }
     },
-    [onStateChange, userId]
+    [onStateChange]
   )
 
   const scheduleSave = useCallback(
-    (id: string, title: string, content: string, s: DocumentSettings) => {
+    (
+      id: string,
+      title: string,
+      content: string,
+      settings: DocumentSettings
+    ) => {
       if (timerRef.current) clearTimeout(timerRef.current)
       timerRef.current = setTimeout(
-        () => void save(id, title, content, s),
+        () => void save(id, title, content, settings),
         AUTOSAVE_DELAY
       )
     },
@@ -134,12 +177,14 @@ const paneVariants = {
 interface EditorShellProps {
   document: Document
   userId: string
+  profileId: string
   onDocumentUpdate?: (doc: Partial<Document>) => void
 }
 
 function EditorShellInner({
   document: initialDoc,
   userId,
+  profileId,
   onDocumentUpdate,
 }: EditorShellProps) {
   const [title, setTitle] = useState(initialDoc.title)
@@ -150,24 +195,26 @@ function EditorShellInner({
   const [settingsOpen, setSettingsOpen] = useState(false)
 
   const deferredContent = useDeferredValue(content)
-  const { scheduleSave } = useAutosave(initialDoc.id, userId, setSaveState)
-
-  // ── Следим за сессией ────────────────────────────────────────
+  const { scheduleSave } = useAutosave(setSaveState)
   const { sessionExpired } = useSessionGuard()
 
-  // ── Есть ли несохранённый контент ────────────────────────────
-  // Считаем "несохранённым" если saveState не idle/saved
-  const hasUnsavedContent =
-    saveState === 'saving' || saveState === 'error'
+  const hasUnsavedContent = saveState === 'saving' || saveState === 'error'
 
   const { isFocused, containerProps } = useFocusMode({
     enabled: settings.focusMode && !sessionExpired,
     idleDelay: 1500,
   })
 
+  // Обновляем состояние при смене документа
+  useEffect(() => {
+    setTitle(initialDoc.title)
+    setContent(initialDoc.content)
+    setSettings(initialDoc.settings)
+    setSaveState('idle')
+  }, [initialDoc.id])
+
   const handleContentChange = useCallback(
     (val: string) => {
-      // Блокируем редактирование если сессия истекла
       if (sessionExpired) return
       if (val.length > MAX_CONTENT_SIZE) return
       setContent(val)
@@ -196,9 +243,15 @@ function EditorShellInner({
     [content, initialDoc.id, scheduleSave, settings, title]
   )
 
-  const handleSettingsChange = useCallback((next: DocumentSettings) => {
-    setSettings(next)
-  }, [])
+  // ── Настройки применяются локально, сохраняются через API ──
+  const handleSettingsChange = useCallback(
+    (next: DocumentSettings) => {
+      setSettings(next)
+      // Сохраняем через наш API route (с авторизацией через cookie)
+      scheduleSave(initialDoc.id, title, content, next)
+    },
+    [content, initialDoc.id, scheduleSave, title]
+  )
 
   const handleToggleSidebar = useCallback(() => setSidebarOpen(p => !p), [])
   const handleOpenSettings = useCallback(() => setSettingsOpen(true), [])
@@ -290,11 +343,11 @@ function EditorShellInner({
           onClose={handleCloseSettings}
           documentId={initialDoc.id}
           userId={userId}
+          profileId={profileId}
           currentSettings={settings}
           onSettingsChange={handleSettingsChange}
         />
 
-        {/* ── Баннер об истечении сессии ── */}
         <AnimatePresence>
           {sessionExpired && (
             <SessionExpiredBanner hasUnsavedContent={hasUnsavedContent} />

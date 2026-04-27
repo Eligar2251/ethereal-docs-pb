@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef } from 'react'
-import { createClient } from '@/lib/supabase/client'
+import { createClient } from '@/lib/pocketbase/client'
 
 interface UseSessionGuardReturn {
   sessionExpired: boolean
@@ -13,42 +13,28 @@ export function useSessionGuard(): UseSessionGuardReturn {
 
   useEffect(() => {
     mountedRef.current = true
-    const supabase = createClient()
+    const pb = createClient()
 
-    // Проверяем локальную сессию сразу — без сетевого запроса
-    supabase.auth.getSession().then(({ data: { session } }) => {
+    // Проверяем через небольшую задержку — после initAuth
+    const timer = setTimeout(() => {
       if (!mountedRef.current) return
-
-      if (!session) {
-        setSessionExpired(true)
-      }
-
+      setSessionExpired(!pb.authStore.isValid)
       setSessionChecked(true)
-    })
+    }, 100)
 
-    // Подписываемся на изменения состояния сессии
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      (event, session) => {
+    const unsub = pb.authStore.onChange(() => {
+      if (!mountedRef.current) return
+      // Оборачиваем в setTimeout чтобы не вызывать setState во время рендера
+      setTimeout(() => {
         if (!mountedRef.current) return
-
-        if (
-          event === 'SIGNED_OUT' ||
-          event === 'TOKEN_REFRESHED' && !session
-        ) {
-          setSessionExpired(true)
-          return
-        }
-
-        if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' && session) {
-          setSessionExpired(false)
-          return
-        }
-      }
-    )
+        setSessionExpired(!pb.authStore.isValid)
+      }, 0)
+    })
 
     return () => {
       mountedRef.current = false
-      subscription.unsubscribe()
+      clearTimeout(timer)
+      unsub()
     }
   }, [])
 

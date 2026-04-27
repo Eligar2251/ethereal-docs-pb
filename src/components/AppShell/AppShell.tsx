@@ -11,7 +11,7 @@ import {
 import dynamic from 'next/dynamic'
 import { motion, AnimatePresence } from 'framer-motion'
 import { Sidebar } from '@/components/Sidebar/Sidebar'
-import { createClient } from '@/lib/supabase/client'
+import { createClient, initAuth } from '@/lib/pocketbase/client'
 import type {
   Document,
   DocumentSummary,
@@ -44,6 +44,21 @@ interface AppShellProps {
   profile: Profile | null
   userEmail: string
   userId: string
+  authCookieString: string
+}
+
+function toDoc(data: Record<string, unknown>): Document {
+  return {
+    id: data.id as string,
+    user_id: (data.user as string) ?? '',
+    title: (data.title as string) ?? '',
+    content: (data.content as string) ?? '',
+    settings: (data.settings as DocumentSettings) ?? DEFAULT_SETTINGS,
+    is_deleted: (data.is_deleted as boolean) ?? false,
+    deleted_at: (data.deleted_at as string) ?? null,
+    created_at: (data.created as string) || '',
+    updated_at: (data.updated as string) || '',
+  }
 }
 
 function AppShellInner({
@@ -52,13 +67,13 @@ function AppShellInner({
   profile,
   userEmail,
   userId,
+  authCookieString,
 }: AppShellProps) {
   const [documents, setDocuments] = useState<DocumentSummary[]>(initialDocuments)
   const [activeDocument, setActiveDocument] = useState<Document | null>(initialActiveDocument)
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [isDocListLoading] = useState(false)
 
-  // ── Кэш уже загруженных документов ──────────────────────────
   const documentCacheRef = useRef<Map<string, Document>>(
     new Map(
       initialActiveDocument
@@ -67,46 +82,36 @@ function AppShellInner({
     )
   )
 
-  // ── Защита от повторных запросов одного и того же документа ─
   const pendingLoadsRef = useRef<Set<string>>(new Set())
+
+  useEffect(() => {
+    initAuth(authCookieString)
+  }, [authCookieString])
 
   const loadDocument = useCallback(
     async (id: string) => {
-      // 1. Если уже в кэше — открываем мгновенно
       const cached = documentCacheRef.current.get(id)
       if (cached) {
         setActiveDocument(cached)
         return
       }
 
-      // 2. Если уже загружается — не дублируем запрос
       if (pendingLoadsRef.current.has(id)) return
       pendingLoadsRef.current.add(id)
 
       try {
-        const supabase = createClient()
-
-        const { data, error } = await supabase
-          .from('documents')
-          .select('*')
-          .eq('id', id)
-          .eq('user_id', userId)
-          .single()
-
-        if (!error && data) {
-          const doc = data as Document
-          documentCacheRef.current.set(id, doc)
-          setActiveDocument(doc)
-        } else if (error) {
-          console.error('[Load document] Failed:', error.message)
-        }
+        const pb = createClient()
+        const data = await pb.collection('documents').getOne(id)
+        const doc = toDoc(data as Record<string, unknown>)
+        documentCacheRef.current.set(id, doc)
+        setActiveDocument(doc)
       } catch (error) {
-        console.error('[Load document] Network error:', error)
+        console.error('[Load document] Failed:', error)
       } finally {
         pendingLoadsRef.current.delete(id)
       }
     },
-    [userId]
+    []
   )
 
   const handleSelectDocument = useCallback(
@@ -119,25 +124,32 @@ function AppShellInner({
 
   const handleCreateDocument = useCallback(async (): Promise<string | null> => {
     try {
-      const supabase = createClient()
+      const pb = createClient()
 
-      const { data, error } = await supabase
-        .from('documents')
-        .insert({
-          user_id: userId,
-          title: 'Untitled Document',
-          content: '',
-          settings: DEFAULT_SETTINGS,
-        })
-        .select('*')
-        .single()
+      if (!pb.authStore.isValid) {
+        try {
+          await pb.collection('users').authRefresh()
+        } catch (refreshErr) {
+          console.error('[Create] authRefresh failed:', refreshErr)
+          window.location.href = '/auth/login'
+          return null
+        }
+      }
 
-      if (error || !data) {
-        console.error('[Create] Failed:', error?.message)
+      if (!pb.authStore.isValid) {
+        window.location.href = '/auth/login'
         return null
       }
 
-      const doc = data as Document
+      const data = await pb.collection('documents').create({
+        user: userId,
+        title: 'Untitled Document',
+        content: '',
+        settings: DEFAULT_SETTINGS,
+        is_deleted: false,
+      })
+
+      const doc = toDoc(data as Record<string, unknown>)
 
       const summary: DocumentSummary = {
         id: doc.id,
@@ -156,7 +168,7 @@ function AppShellInner({
 
       return doc.id
     } catch (error) {
-      console.error('[Create] Network error:', error)
+      console.error('[Create] Failed:', error)
       return null
     }
   }, [userId])
@@ -164,21 +176,12 @@ function AppShellInner({
   const handleDeleteDocument = useCallback(
     async (id: string) => {
       try {
-        const supabase = createClient()
+        const pb = createClient()
 
-        const { error } = await supabase
-          .from('documents')
-          .update({
-            is_deleted: true,
-            deleted_at: new Date().toISOString(),
-          })
-          .eq('id', id)
-          .eq('user_id', userId)
-
-        if (error) {
-          console.error('[Delete] Failed:', error.message)
-          return
-        }
+        await pb.collection('documents').update(id, {
+          is_deleted: true,
+          deleted_at: new Date().toISOString(),
+        })
 
         documentCacheRef.current.delete(id)
         setDocuments(prev => prev.filter(d => d.id !== id))
@@ -196,10 +199,10 @@ function AppShellInner({
           }
         }
       } catch (error) {
-        console.error('[Delete] Network error:', error)
+        console.error('[Delete] Failed:', error)
       }
     },
-    [activeDocument?.id, documents, loadDocument, userId]
+    [activeDocument?.id, documents, loadDocument]
   )
 
   const handleToggleSidebar = useCallback(() => {
@@ -262,6 +265,7 @@ function AppShellInner({
               <EditorShell
                 document={activeDocument}
                 userId={userId}
+                profileId={profile?.id ?? ''}
                 onDocumentUpdate={(update) => {
                   setActiveDocument(prev => {
                     if (!prev) return prev

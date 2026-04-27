@@ -1,147 +1,160 @@
 'use server'
 
-import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
-import { createClient } from '@/lib/supabase/server'
+import { cookies } from 'next/headers'
+import PocketBase, { ClientResponseError } from 'pocketbase'
 
-// ── Валидация входных данных ─────────────────────────────────
-// Намеренно без внешних зависимостей (zod и т.п.) —
-// минимум поверхности атаки, максимум контроля.
+const PB_URL = process.env.NEXT_PUBLIC_POCKETBASE_URL!
 
-function validateEmail(raw: unknown): string {
-  if (typeof raw !== 'string') {
-    throw new Error('Email is required')
+type SignInResult = { error: string }
+type SignUpResult = { error: string } | { success: string }
+
+async function saveAuthCookie(pb: PocketBase): Promise<boolean> {
+  try {
+    // exportToCookie возвращает строку вида:
+    // "pb_auth=ENCODED_JSON; Path=/; ..."
+    const fullCookie = pb.authStore.exportToCookie({
+      httpOnly: false,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'Lax',
+      path: '/',
+    })
+
+    // Извлекаем только значение: ENCODED_JSON
+    const valuePart = fullCookie.split(';')[0] // "pb_auth=ENCODED_JSON"
+    const value = valuePart.substring('pb_auth='.length)
+
+    if (!value) {
+      console.error('[saveAuthCookie] Empty value extracted')
+      return false
+    }
+
+    const cookieStore = await cookies()
+    cookieStore.set('pb_auth', value, {
+      path: '/',
+      httpOnly: false,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      maxAge: 60 * 60 * 24 * 30,
+    })
+
+    console.log('[saveAuthCookie] OK, value length:', value.length)
+    return true
+  } catch (e) {
+    console.error('[saveAuthCookie] Error:', e)
+    return false
   }
-
-  const trimmed = raw.trim().toLowerCase()
-
-  if (trimmed.length === 0) {
-    throw new Error('Email is required')
-  }
-
-  if (trimmed.length > 255) {
-    throw new Error('Email address is too long')
-  }
-
-  // RFC 5322 упрощённая проверка
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
-    throw new Error('Invalid email format')
-  }
-
-  return trimmed
 }
 
-function validatePassword(raw: unknown, minLength = 8): string {
-  if (typeof raw !== 'string') {
-    throw new Error('Password is required')
+export async function signIn(formData: FormData): Promise<SignInResult> {
+  const email = formData.get('email')?.toString()?.trim()
+  const password = formData.get('password')?.toString()
+
+  if (!email || !password) {
+    return { error: 'Email and password required' }
   }
 
-  if (raw.length === 0) {
-    throw new Error('Password is required')
-  }
-
-  if (raw.length < minLength) {
-    throw new Error(`Password must be at least ${minLength} characters`)
-  }
-
-  if (raw.length > 128) {
-    throw new Error('Password is too long')
-  }
-
-  return raw
-}
-
-function validateDisplayName(raw: unknown): string {
-  if (typeof raw !== 'string') {
-    throw new Error('Display name is required')
-  }
-
-  const trimmed = raw.trim()
-
-  if (trimmed.length === 0) {
-    throw new Error('Display name is required')
-  }
-
-  if (trimmed.length > 100) {
-    throw new Error('Display name is too long')
-  }
-
-  // Убираем потенциально опасные HTML символы
-  const sanitized = trimmed.replace(/[<>"'&]/g, '').trim()
-
-  if (sanitized.length === 0) {
-    throw new Error('Display name contains invalid characters')
-  }
-
-  return sanitized
-}
-
-// ── Server Actions ───────────────────────────────────────────
-
-export async function signIn(formData: FormData) {
-  const supabase = await createClient()
-
-  let email: string
-  let password: string
+  const pb = new PocketBase(PB_URL)
+  pb.autoCancellation(false)
 
   try {
-    // ── ИСПРАВЛЕНО: валидация перед передачей в Supabase ──────
-    email = validateEmail(formData.get('email'))
-    // При входе пароль может быть короче требований signup
-    password = validatePassword(formData.get('password'), 6)
+    await pb.collection('users').authWithPassword(email, password)
+
+    if (!pb.authStore.isValid || !pb.authStore.token) {
+      return { error: 'Authentication failed — no token received' }
+    }
+
+    const saved = await saveAuthCookie(pb)
+    if (!saved) {
+      return { error: 'Failed to save session' }
+    }
+
+    console.log('[signIn] OK, userId:', pb.authStore.record?.id)
   } catch (err) {
-    return { error: (err as Error).message }
-  }
-
-  const { error } = await supabase.auth.signInWithPassword({
-    email,
-    password,
-  })
-
-  if (error) {
-    // Намеренно обобщённое сообщение — не раскрываем детали
+    if (err instanceof ClientResponseError) {
+      console.error('[signIn] PB error:', err.status, err.message)
+      if (err.status === 403) {
+        return { error: 'Account not verified. Please check your email.' }
+      }
+    }
     return { error: 'Invalid email or password' }
   }
 
-  revalidatePath('/', 'layout')
-  redirect('/')
+  redirect('/editor')
 }
 
-export async function signUp(formData: FormData) {
-  const supabase = await createClient()
+export async function signUp(formData: FormData): Promise<SignUpResult> {
+  const email = formData.get('email')?.toString()?.trim()
+  const password = formData.get('password')?.toString()
+  const displayName = formData.get('displayName')?.toString()?.trim()
 
-  let email: string
-  let password: string
-  let displayName: string
+  if (!email || !password || !displayName) {
+    return { error: 'All fields required' }
+  }
 
+  if (password.length < 8) {
+    return { error: 'Password must be at least 8 characters' }
+  }
+
+  const pb = new PocketBase(PB_URL)
+  pb.autoCancellation(false)
+
+  // Шаг 1: Создаём пользователя
   try {
-    // ── ИСПРАВЛЕНО: валидация всех полей ─────────────────────
-    email = validateEmail(formData.get('email'))
-    password = validatePassword(formData.get('password'), 8)
-    displayName = validateDisplayName(formData.get('displayName'))
+    await pb.collection('users').create({
+      email,
+      password,
+      passwordConfirm: password,
+      name: displayName,
+    })
+    console.log('[signUp] User created')
   } catch (err) {
-    return { error: (err as Error).message }
+    if (err instanceof ClientResponseError) {
+      console.error('[signUp] User create error:', err.status, err.message, JSON.stringify(err.data))
+
+      if (err.data?.data) {
+        const fields = err.data.data as Record<string, { message?: string }>
+        if (fields.email?.message) {
+          return { error: 'This email is already registered.' }
+        }
+      }
+      if (err.status === 400) {
+        return { error: 'This email is already registered or data is invalid.' }
+      }
+    }
+    return { error: 'Failed to create account. Please try again.' }
   }
 
-  const { error } = await supabase.auth.signUp({
-    email,
-    password,
-    options: {
-      data: { full_name: displayName },
-      emailRedirectTo: `${process.env.NEXT_PUBLIC_SITE_URL}/auth/callback`,
-    },
-  })
-
-  if (error) {
-    return { error: error.message }
+  // Шаг 2: Логинимся
+  let userId = ''
+  try {
+    const authData = await pb.collection('users').authWithPassword(email, password)
+    userId = authData.record.id
+    console.log('[signUp] Auto-login OK, userId:', userId)
+  } catch (err) {
+    console.error('[signUp] Auto-login failed:', err)
+    return { success: 'Account created! Please sign in.' }
   }
 
-  return { success: 'Check your email to confirm your account.' }
+  // Шаг 3: Создаём профиль
+  try {
+    await pb.collection('profiles').create({
+      user: userId,
+      display_name: displayName,
+      theme: 'light',
+      font: 'serif',
+      editor_mode: 'split',
+    })
+    console.log('[signUp] Profile created for userId:', userId)
+  } catch (err) {
+    console.error('[signUp] Profile create error:', err)
+  }
+
+  return { success: 'Account created! You can now sign in.' }
 }
 
-export async function signOut() {
-  const supabase = await createClient()
-  await supabase.auth.signOut()
-  revalidatePath('/', 'layout')
+export async function signOut(): Promise<void> {
+  const cookieStore = await cookies()
+  cookieStore.delete('pb_auth')
   redirect('/auth/login')
 }

@@ -15,9 +15,17 @@ interface DocItemProps {
 }
 
 function formatRelativeDate(dateStr: string): string {
+  if (!dateStr) return ''
+
   const date = new Date(dateStr)
+  if (isNaN(date.getTime())) return ''
+
   const now = new Date()
   const diffMs = now.getTime() - date.getTime()
+
+  // Защита от отрицательных значений (часовые пояса)
+  if (diffMs < 0) return 'Just now'
+
   const diffMins = Math.floor(diffMs / 60000)
   const diffHours = Math.floor(diffMs / 3600000)
   const diffDays = Math.floor(diffMs / 86400000)
@@ -50,10 +58,11 @@ function DocItemInner({
   onDelete,
   animationDelay,
 }: DocItemProps) {
-  const [relativeDate, setRelativeDate] = useState<string | null>(null)
+  const [relativeDate, setRelativeDate] = useState<string>('')
 
   useEffect(() => {
-    setRelativeDate(formatRelativeDate(doc.updated_at))
+    const formatted = formatRelativeDate(doc.updated_at)
+    setRelativeDate(formatted)
 
     const interval = setInterval(() => {
       setRelativeDate(formatRelativeDate(doc.updated_at))
@@ -112,7 +121,6 @@ function DocItemInner({
       initial="hidden"
       animate="visible"
       custom={animationDelay}
-      layout
     >
       <div className={styles.docItemContent}>
         <span className={styles.docTitle}>

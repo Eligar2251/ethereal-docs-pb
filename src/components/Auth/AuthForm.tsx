@@ -1,8 +1,8 @@
 'use client'
 
 import { useState, useTransition, useId } from 'react'
-import { motion, AnimatePresence, Variants } from 'framer-motion'
-import { FileText, AlertCircle, CheckCircle, Loader2 } from 'lucide-react'
+import { motion, AnimatePresence, type Variants } from 'framer-motion'
+import { FileText, AlertCircle, CheckCircle } from 'lucide-react'
 import { signIn, signUp } from '@/app/auth/actions'
 import styles from './AuthForm.module.css'
 
@@ -20,7 +20,6 @@ const PANEL_QUOTES = [
   },
 ]
 
-// ── Framer Motion variants ────────────────────────────────────
 const formVariants: Variants = {
   hidden: { opacity: 0, y: 12 },
   visible: {
@@ -50,7 +49,6 @@ const bannerVariants: Variants = {
   },
 }
 
-// ── Sub-components ────────────────────────────────────────────
 function LogoMark() {
   return (
     <div className={styles.panelLogoMark}>
@@ -73,7 +71,11 @@ function FeedbackBanner({ state }: { state: FormState }) {
           role="alert"
           aria-live="assertive"
         >
-          <AlertCircle size={15} strokeWidth={1.5} style={{ flexShrink: 0, marginTop: 1 }} />
+          <AlertCircle
+            size={15}
+            strokeWidth={1.5}
+            style={{ flexShrink: 0, marginTop: 1 }}
+          />
           <span>{state.error}</span>
         </motion.div>
       )}
@@ -88,7 +90,11 @@ function FeedbackBanner({ state }: { state: FormState }) {
           role="status"
           aria-live="polite"
         >
-          <CheckCircle size={15} strokeWidth={1.5} style={{ flexShrink: 0, marginTop: 1 }} />
+          <CheckCircle
+            size={15}
+            strokeWidth={1.5}
+            style={{ flexShrink: 0, marginTop: 1 }}
+          />
           <span>{state.success}</span>
         </motion.div>
       )}
@@ -96,10 +102,12 @@ function FeedbackBanner({ state }: { state: FormState }) {
   )
 }
 
-// ── Main Component ────────────────────────────────────────────
 export function AuthForm() {
   const [mode, setMode] = useState<Mode>('login')
-  const [formState, setFormState] = useState<FormState>({ error: null, success: null })
+  const [formState, setFormState] = useState<FormState>({
+    error: null,
+    success: null,
+  })
   const [isPending, startTransition] = useTransition()
 
   const emailId = useId()
@@ -124,22 +132,33 @@ export function AuthForm() {
     const formData = new FormData(e.currentTarget)
 
     startTransition(async () => {
-      const action = mode === 'login' ? signIn : signUp
-      const result = await action(formData)
-
-      // signIn redirects on success — result only returned on error
-      if (result) {
-        setFormState({
-          error: result.error ?? null,
-          success: 'success' in result ? (result.success ?? null) : null,
-        })
+      if (mode === 'login') {
+        // signIn делает redirect('/editor') при успехе
+        // При ошибке возвращает { error: string }
+        const result = await signIn(formData)
+        // Если мы здесь — значит редиректа не было, есть ошибка
+        if (result && 'error' in result) {
+          setFormState({ error: result.error, success: null })
+        }
+      } else {
+        const result = await signUp(formData)
+        if ('error' in result) {
+          setFormState({ error: result.error, success: null })
+        } else {
+          setFormState({ error: null, success: result.success })
+          // После успешной регистрации переключаем на login
+          setTimeout(() => {
+            setMode('login')
+            clearState()
+          }, 2000)
+        }
       }
     })
   }
 
   return (
     <div className={styles.root}>
-      {/* ── Left decorative panel ── */}
+      {/* Decorative panel */}
       <div className={styles.panel} aria-hidden="true">
         <div className={styles.panelLogo}>
           <LogoMark />
@@ -154,7 +173,7 @@ export function AuthForm() {
         <div className={styles.panelDecor} />
       </div>
 
-      {/* ── Right form side ── */}
+      {/* Form side */}
       <div className={styles.formSide}>
         <div className={styles.formContainer}>
           <AnimatePresence mode="wait">
@@ -165,7 +184,6 @@ export function AuthForm() {
               animate="visible"
               exit="exit"
             >
-              {/* Header */}
               <div className={styles.formHeader}>
                 <h1 className={styles.formTitle}>
                   {mode === 'login' ? 'Welcome back' : 'Create an account'}
@@ -177,13 +195,10 @@ export function AuthForm() {
                 </p>
               </div>
 
-              {/* Feedback */}
               <FeedbackBanner state={formState} />
 
-              {/* Form */}
               <form onSubmit={handleSubmit} noValidate>
                 <div className={styles.fieldGroup}>
-                  {/* Display name — signup only */}
                   <AnimatePresence>
                     {mode === 'signup' && (
                       <motion.div
@@ -193,12 +208,18 @@ export function AuthForm() {
                         animate={{
                           opacity: 1,
                           height: 'auto',
-                          transition: { duration: 0.3, ease: [0.22, 1, 0.36, 1] },
+                          transition: {
+                            duration: 0.3,
+                            ease: [0.22, 1, 0.36, 1],
+                          },
                         }}
                         exit={{
                           opacity: 0,
                           height: 0,
-                          transition: { duration: 0.2, ease: [0.22, 1, 0.36, 1] },
+                          transition: {
+                            duration: 0.2,
+                            ease: [0.22, 1, 0.36, 1],
+                          },
                         }}
                       >
                         <label htmlFor={nameId} className={styles.label}>
@@ -218,7 +239,6 @@ export function AuthForm() {
                     )}
                   </AnimatePresence>
 
-                  {/* Email */}
                   <div className={styles.field}>
                     <label htmlFor={emailId} className={styles.label}>
                       Email address
@@ -228,7 +248,7 @@ export function AuthForm() {
                       name="email"
                       type="email"
                       placeholder="ada@example.com"
-                      autoComplete={mode === 'login' ? 'email' : 'email'}
+                      autoComplete="email"
                       className={styles.input}
                       aria-invalid={!!formState.error}
                       required
@@ -236,7 +256,6 @@ export function AuthForm() {
                     />
                   </div>
 
-                  {/* Password */}
                   <div className={styles.field}>
                     <label htmlFor={passwordId} className={styles.label}>
                       Password
@@ -245,8 +264,12 @@ export function AuthForm() {
                       id={passwordId}
                       name="password"
                       type="password"
-                      placeholder={mode === 'signup' ? 'Min. 8 characters' : '••••••••'}
-                      autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                      placeholder={
+                        mode === 'signup' ? 'Min. 8 characters' : '••••••••'
+                      }
+                      autoComplete={
+                        mode === 'login' ? 'current-password' : 'new-password'
+                      }
                       className={styles.input}
                       aria-invalid={!!formState.error}
                       required
@@ -256,7 +279,6 @@ export function AuthForm() {
                   </div>
                 </div>
 
-                {/* Submit */}
                 <button
                   type="submit"
                   className={styles.submitBtn}
@@ -266,17 +288,22 @@ export function AuthForm() {
                   {isPending ? (
                     <>
                       <span className={styles.spinner} aria-hidden="true" />
-                      {mode === 'login' ? 'Signing in…' : 'Creating account…'}
+                      {mode === 'login'
+                        ? 'Signing in…'
+                        : 'Creating account…'}
                     </>
+                  ) : mode === 'login' ? (
+                    'Sign in'
                   ) : (
-                    mode === 'login' ? 'Sign in' : 'Create account'
+                    'Create account'
                   )}
                 </button>
               </form>
 
-              {/* Toggle mode */}
               <p className={styles.toggleText}>
-                {mode === 'login' ? "Don't have an account? " : 'Already have an account? '}
+                {mode === 'login'
+                  ? "Don't have an account? "
+                  : 'Already have an account? '}
                 <button
                   type="button"
                   className={styles.toggleBtn}

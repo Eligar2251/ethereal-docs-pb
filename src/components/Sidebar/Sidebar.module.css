@@ -374,3 +374,28 @@
   background: var(--color-border);
   color: var(--color-ink);
 }
+
+/* ... существующие стили ... */
+
+.trashLink {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  margin: 0 8px;
+  border-radius: var(--radius-md);
+  text-decoration: none;
+  color: var(--color-ink-muted);
+  font-size: 13px;
+  font-weight: 500;
+  font-family: var(--font-ui);
+  transition: background var(--duration-fast) var(--ease-out-expo);
+  border-top: 1px solid var(--color-border);
+  padding-top: 12px;
+  margin-top: 8px;
+}
+
+.trashLink:hover {
+  background: var(--color-border-soft);
+  color: var(--color-ink);
+}

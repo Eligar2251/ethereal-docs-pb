@@ -4,14 +4,12 @@ import {
   useState,
   useCallback,
   useId,
-  useTransition,
   memo,
   type CSSProperties,
   type MouseEvent,
 } from 'react'
 import { motion, AnimatePresence, type Variants } from 'framer-motion'
 import { X, Check } from 'lucide-react'
-import { createClient } from '@/lib/supabase/client'
 import type { AppTheme, AppFont, DocumentSettings } from '@/types/database'
 import styles from './SettingsPanel.module.css'
 
@@ -20,6 +18,7 @@ interface SettingsPanelProps {
   onClose: () => void
   documentId: string
   userId: string
+  profileId: string
   currentSettings: DocumentSettings
   onSettingsChange: (settings: DocumentSettings) => void
 }
@@ -66,7 +65,12 @@ const THEMES: { value: AppTheme; label: string; swatchClass: string }[] = [
   { value: 'sepia', label: 'Sepia', swatchClass: styles.swatchSepia },
 ]
 
-const FONTS: { value: AppFont; label: string; sample: string; sampleClass: string }[] = [
+const FONTS: {
+  value: AppFont
+  label: string
+  sample: string
+  sampleClass: string
+}[] = [
   {
     value: 'serif',
     label: 'Serif',
@@ -80,19 +84,6 @@ const FONTS: { value: AppFont; label: string; sample: string; sampleClass: strin
     sampleClass: styles.fontSampleSans,
   },
 ]
-
-const VALID_THEMES = new Set<AppTheme>(['light', 'dark', 'sepia'])
-const VALID_FONTS = new Set<AppFont>(['serif', 'sans'])
-const VALID_MODES = new Set(['split', 'preview', 'write'])
-
-function isValidSettings(s: DocumentSettings): boolean {
-  return (
-    VALID_THEMES.has(s.theme) &&
-    VALID_FONTS.has(s.font) &&
-    VALID_MODES.has(s.editorMode) &&
-    typeof s.focusMode === 'boolean'
-  )
-}
 
 const savedStateStyle: CSSProperties = {
   display: 'flex',
@@ -140,21 +131,18 @@ function ToggleSwitch({ id, checked, onChange, label, hint }: ToggleSwitchProps)
 function SettingsPanelInner({
   isOpen,
   onClose,
-  documentId,
-  userId,
   currentSettings,
   onSettingsChange,
 }: SettingsPanelProps) {
   const [localSettings, setLocalSettings] = useState<DocumentSettings>(currentSettings)
-  const [isSaving, startSaveTransition] = useTransition()
+  const [isSaving, setIsSaving] = useState(false)
   const [savedFlash, setSavedFlash] = useState(false)
-  const [saveError, setSaveError] = useState<string | null>(null)
 
   const focusModeId = useId()
 
+  // Синхронизируем локальные настройки при открытии панели
   const handleOpen = useCallback(() => {
     setLocalSettings(currentSettings)
-    setSaveError(null)
   }, [currentSettings])
 
   const update = useCallback(
@@ -165,50 +153,18 @@ function SettingsPanelInner({
   )
 
   const handleSave = useCallback(() => {
-    startSaveTransition(async () => {
-      setSaveError(null)
+    if (isSaving) return
+    setIsSaving(true)
 
-      if (!isValidSettings(localSettings)) {
-        setSaveError('Invalid settings values')
-        return
-      }
-
-      try {
-        const supabase = createClient()
-
-        const { error: docError } = await supabase
-          .from('documents')
-          .update({ settings: localSettings })
-          .eq('id', documentId)
-          .eq('user_id', userId)
-
-        if (docError) {
-          setSaveError('Failed to save settings')
-          console.error('[SettingsPanel] Doc update failed:', docError.message)
-          return
-        }
-
-        const { error: profileError } = await supabase
-          .from('profiles')
-          .update({
-            theme: localSettings.theme,
-            font: localSettings.font,
-          })
-          .eq('id', userId)
-
-        if (profileError) {
-          console.warn('[SettingsPanel] Profile update failed:', profileError.message)
-        }
-
-        onSettingsChange(localSettings)
-        setSavedFlash(true)
-        setTimeout(() => setSavedFlash(false), 1500)
-      } catch (error) {
-        setSaveError('Network error')
-        console.error('[SettingsPanel] Network error:', error)
-      }
-    })
-  }, [documentId, localSettings, onSettingsChange, userId])
+    try {
+      // Передаём настройки наверх — EditorShell сохранит через API route
+      onSettingsChange(localSettings)
+      setSavedFlash(true)
+      setTimeout(() => setSavedFlash(false), 1500)
+    } finally {
+      setIsSaving(false)
+    }
+  }, [isSaving, localSettings, onSettingsChange])
 
   const handleBackdropClick = useCallback(
     (e: MouseEvent<HTMLDivElement>) => {
@@ -253,12 +209,16 @@ function SettingsPanelInner({
             </div>
 
             <div className={styles.panelBody}>
+              {/* ── Theme ── */}
               <section className={styles.section}>
                 <p className={styles.sectionLabel}>Theme</p>
-                <div className={styles.themeGrid} role="radiogroup" aria-label="Select theme">
+                <div
+                  className={styles.themeGrid}
+                  role="radiogroup"
+                  aria-label="Select theme"
+                >
                   {THEMES.map(({ value, label, swatchClass }) => {
                     const isActive = localSettings.theme === value
-
                     return (
                       <button
                         key={value}
@@ -286,7 +246,11 @@ function SettingsPanelInner({
                                 animate={{
                                   scale: 1,
                                   opacity: 1,
-                                  transition: { type: 'spring', stiffness: 500, damping: 28 },
+                                  transition: {
+                                    type: 'spring',
+                                    stiffness: 500,
+                                    damping: 28,
+                                  },
                                 }}
                                 exit={{ scale: 0, opacity: 0 }}
                               >
@@ -305,12 +269,16 @@ function SettingsPanelInner({
 
               <div className={styles.divider} aria-hidden="true" />
 
+              {/* ── Font ── */}
               <section className={styles.section}>
                 <p className={styles.sectionLabel}>Font Style</p>
-                <div className={styles.fontOptions} role="radiogroup" aria-label="Select font style">
+                <div
+                  className={styles.fontOptions}
+                  role="radiogroup"
+                  aria-label="Select font style"
+                >
                   {FONTS.map(({ value, label, sample, sampleClass }) => {
                     const isActive = localSettings.font === value
-
                     return (
                       <button
                         key={value}
@@ -340,6 +308,7 @@ function SettingsPanelInner({
 
               <div className={styles.divider} aria-hidden="true" />
 
+              {/* ── Focus Mode ── */}
               <section className={styles.section}>
                 <p className={styles.sectionLabel}>Writing</p>
                 <ToggleSwitch
@@ -354,7 +323,7 @@ function SettingsPanelInner({
 
             <div className={styles.panelFooter}>
               <span className={styles.footerHint}>
-                {saveError ? <span style={{ color: '#DC2626' }}>{saveError}</span> : 'Settings apply to this document.'}
+                Settings apply to this document.
               </span>
 
               <button
@@ -397,3 +366,4 @@ function SettingsPanelInner({
 }
 
 export const SettingsPanel = memo(SettingsPanelInner)
+SettingsPanel.displayName = 'SettingsPanel'

@@ -1,43 +1,40 @@
 import type { NextConfig } from 'next'
 
-// ── Dev/Prod режим ───────────────────────────────────────────
 const isDev = process.env.NODE_ENV === 'development'
+const pbUrl = process.env.NEXT_PUBLIC_POCKETBASE_URL ?? ''
 
-// ── Content Security Policy ──────────────────────────────────
+// Извлекаем хост PocketBase для CSP
+let pbHost = ''
+let pbProtocol = 'https'
+try {
+  const u = new URL(pbUrl)
+  pbHost = u.host
+  pbProtocol = u.protocol.replace(':', '')
+} catch {
+  pbHost = ''
+}
+
+const isLocalPb = pbHost.includes('localhost') || pbHost.includes('127.0.0.1')
+
+// WebSocket URL
+const pbWsUrl = pbUrl
+  .replace('https://', 'wss://')
+  .replace('http://', 'ws://')
+
 const CSP = [
-  // Базовый fallback
   `default-src 'self'`,
-
-  // В production убираем unsafe-eval (нужен только для HMR в dev)
   `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ''}`,
-
-  // Стили — unsafe-inline нужен для CSS Modules
   `style-src 'self' 'unsafe-inline' https://fonts.googleapis.com`,
-
-  // Шрифты
   `font-src 'self' https://fonts.gstatic.com data:`,
-
-  // Изображения
-  `img-src 'self' blob: data: https://*.supabase.co`,
-
-  // API запросы + Supabase WebSocket
-  `connect-src 'self' https://*.supabase.co wss://*.supabase.co`,
-
-  // Фреймы — запрещены
+  `img-src 'self' blob: data: ${pbHost ? `${pbProtocol}://${pbHost}` : ''}`,
+  `connect-src 'self' ${pbUrl} ${pbWsUrl}${isDev ? ' ws://localhost:* http://localhost:* ws://127.0.0.1:* http://127.0.0.1:*' : ''}`,
   `frame-src 'none'`,
   `frame-ancestors 'none'`,
-
-  // Объекты — запрещены
   `object-src 'none'`,
-
-  // base-href
   `base-uri 'self'`,
-
-  // form-action
   `form-action 'self'`,
-
-  // HTTPS
-  `upgrade-insecure-requests`,
+  // НЕ добавляем upgrade-insecure-requests если PB локальный (HTTP)
+  ...(isLocalPb ? [] : ['upgrade-insecure-requests']),
 ]
   .join('; ')
   .trim()
@@ -46,12 +43,9 @@ const nextConfig: NextConfig = {
   reactStrictMode: true,
 
   images: {
-    remotePatterns: [
-      {
-        protocol: 'https',
-        hostname: '**.supabase.co',
-      },
-    ],
+    remotePatterns: pbHost
+      ? [{ protocol: pbProtocol as 'http' | 'https', hostname: pbHost }]
+      : [],
   },
 
   async headers() {
@@ -59,74 +53,42 @@ const nextConfig: NextConfig = {
       {
         source: '/(.*)',
         headers: [
-          {
-            key: 'X-Content-Type-Options',
-            value: 'nosniff',
-          },
-          {
-            key: 'X-Frame-Options',
-            value: 'DENY',
-          },
-          // ── ИСПРАВЛЕНО: X-XSS-Protection deprecated, ставим 0 ──
-          // Современные браузеры его игнорируют или он сам создаёт
-          // уязвимости. CSP уже обеспечивает защиту от XSS.
-          {
-            key: 'X-XSS-Protection',
-            value: '0',
-          },
+          { key: 'X-Content-Type-Options', value: 'nosniff' },
+          { key: 'X-Frame-Options', value: 'DENY' },
+          { key: 'X-XSS-Protection', value: '0' },
           {
             key: 'Referrer-Policy',
             value: 'strict-origin-when-cross-origin',
           },
-          // HSTS
-          {
-            key: 'Strict-Transport-Security',
-            value: 'max-age=31536000; includeSubDomains; preload',
-          },
-          // CSP — с разделением dev/prod
-          {
-            key: 'Content-Security-Policy',
-            value: CSP,
-          },
-          // Permissions Policy
+          // HSTS только для production (не для localhost)
+          ...(isDev
+            ? []
+            : [
+                {
+                  key: 'Strict-Transport-Security',
+                  value: 'max-age=31536000; includeSubDomains; preload',
+                },
+              ]),
+          { key: 'Content-Security-Policy', value: CSP },
           {
             key: 'Permissions-Policy',
             value: [
               'camera=()',
               'microphone=()',
               'geolocation=()',
-              'interest-cohort=()',
               'payment=()',
               'usb=()',
-              'bluetooth=()',
-              'magnetometer=()',
-              'gyroscope=()',
-              'accelerometer=()',
             ].join(', '),
           },
-          // CORP
-          {
-            key: 'Cross-Origin-Resource-Policy',
-            value: 'same-origin',
-          },
-          // COOP
-          {
-            key: 'Cross-Origin-Opener-Policy',
-            value: 'same-origin',
-          },
-          // ── ИСПРАВЛЕНО: require-corp → credentialless ──────────
-          // require-corp блокирует Google Fonts (fonts.gstatic.com
-          // не отдаёт CORP заголовок). credentialless разрешает
-          // cross-origin ресурсы без credentials и совместим с
-          // Google Fonts и Supabase Storage.
+          { key: 'Cross-Origin-Resource-Policy', value: 'same-origin' },
+          { key: 'Cross-Origin-Opener-Policy', value: 'same-origin' },
+          // credentialless может мешать локальному PB — меняем на unsafe-none в dev
           {
             key: 'Cross-Origin-Embedder-Policy',
-            value: 'credentialless',
+            value: isDev ? 'unsafe-none' : 'credentialless',
           },
         ],
       },
-
-      // Статика — агрессивное кэширование
       {
         source: '/_next/static/(.*)',
         headers: [
@@ -134,25 +96,7 @@ const nextConfig: NextConfig = {
             key: 'Cache-Control',
             value: 'public, max-age=31536000, immutable',
           },
-          {
-            key: 'Cross-Origin-Resource-Policy',
-            value: 'same-origin',
-          },
-        ],
-      },
-
-      // SVG — отдельная CSP политика
-      {
-        source: '/(.*).svg',
-        headers: [
-          {
-            key: 'Content-Security-Policy',
-            value: `default-src 'none'; style-src 'unsafe-inline'`,
-          },
-          {
-            key: 'X-Content-Type-Options',
-            value: 'nosniff',
-          },
+          { key: 'Cross-Origin-Resource-Policy', value: 'same-origin' },
         ],
       },
     ]

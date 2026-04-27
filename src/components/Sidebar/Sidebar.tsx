@@ -1,18 +1,7 @@
 'use client'
 
-import {
-  useState,
-  useCallback,
-  useMemo,
-  useTransition,
-  memo,
-} from 'react'
-import {
-  FileText,
-  Plus,
-  Search,
-  LogOut,
-} from 'lucide-react'
+import { useState, useCallback, useMemo, useTransition, memo } from 'react'
+import { FileText, Plus, Search, LogOut, Trash2 } from 'lucide-react'
 import { DocItem } from './DocItem'
 import { signOut } from '@/app/auth/actions'
 import type { DocumentSummary, Profile } from '@/types/database'
@@ -53,11 +42,7 @@ function getInitials(name: string | null, email: string): string {
       .toUpperCase()
       .slice(0, 2)
   }
-
-  if (email) {
-    return email[0].toUpperCase()
-  }
-
+  if (email) return email[0].toUpperCase()
   return 'U'
 }
 
@@ -78,10 +63,10 @@ function SidebarInner({
   const filteredDocs = useMemo(() => {
     if (!search.trim()) return documents
     const q = search.toLowerCase()
-
-    return documents.filter(d =>
-      d.title.toLowerCase().includes(q) ||
-      d.content_preview?.toLowerCase().includes(q)
+    return documents.filter(
+      d =>
+        d.title.toLowerCase().includes(q) ||
+        d.content_preview?.toLowerCase().includes(q)
     )
   }, [documents, search])
 
@@ -158,11 +143,7 @@ function SidebarInner({
           <SkeletonList />
         ) : filteredDocs.length === 0 ? (
           <div className={styles.emptyState}>
-            <FileText
-              size={32}
-              strokeWidth={1}
-              className={styles.emptyIcon}
-            />
+            <FileText size={32} strokeWidth={1} className={styles.emptyIcon} />
             <p className={styles.emptyTitle}>
               {search ? 'No results found' : 'No documents yet'}
             </p>
@@ -185,6 +166,12 @@ function SidebarInner({
           ))
         )}
       </div>
+
+      {/* Обычный <a> вместо Next.js Link — убирает hydration mismatch */}
+      <a href="/trash" className={styles.trashLink}>
+        <Trash2 size={14} strokeWidth={1.5} />
+        Trash
+      </a>
 
       <div className={styles.footer}>
         <div className={styles.userAvatar} aria-hidden="true">
